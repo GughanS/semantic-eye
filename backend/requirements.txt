@@ -11,3 +11,4 @@ prometheus-client>=0.20.0
 lancedb>=0.5.5
 sentence-transformers>=2.3.1
 pyarrow>=15.0.0
+rapidocr-onnxruntime>=1.4.0

@@ -42,6 +42,7 @@ class VideoPipeline:
         # Pipeline Parameters (As defined in Design Doc)
         CLIP_LENGTH = 16  # frames
         STRIDE = 8        # frames (50% overlap)
+        MAX_INDEXED_EVENTS = 45
 
         # Create folder for this video's evidence
         video_output_dir = os.path.join(self.clips_dir, video_id)
@@ -51,8 +52,9 @@ class VideoPipeline:
 
         valid_events = []
         
-        # Buffer to hold small frames for optical flow and CLIP
-        frames_buffer = []
+        # Buffers: 360p for fast optical flow, up to 720p for crisp key frames & OCR
+        flow_buffer = []
+        keyframe_buffer = []
         
         frame_idx = 0
         logger.info(f"Starting frame extraction loop for {video_id} - Total Frames: {total_frames}")
@@ -66,24 +68,33 @@ class VideoPipeline:
                 logger.info(f"Processed {frame_idx}/{total_frames} frames for {video_id}")
             
             # Resize for performance and memory
-            # Downscale to 360p to balance flow speed and visual quality for CLIP
+            # Downscale to 360p for fast optical flow, keep up to 720p for key-frame CLIP + OCR
             h, w = frame.shape[:2]
-            scale = 360 / h
-            small_frame = cv2.resize(frame, (int(w * scale), 360), interpolation=cv2.INTER_NEAREST)
+            if h <= 0 or w <= 0:
+                continue
+            flow_scale = 360 / h
+            small_frame = cv2.resize(frame, (max(1, int(w * flow_scale)), 360), interpolation=cv2.INTER_NEAREST)
+            if h > 720:
+                kf_scale = 720 / h
+                key_frame = cv2.resize(frame, (max(1, int(w * kf_scale)), 720), interpolation=cv2.INTER_AREA)
+            else:
+                key_frame = frame
             
-            frames_buffer.append(small_frame)
+            flow_buffer.append(small_frame)
+            keyframe_buffer.append(key_frame)
             
             # Maintain sliding window buffer
-            if len(frames_buffer) > CLIP_LENGTH:
-                frames_buffer.pop(0)
+            if len(flow_buffer) > CLIP_LENGTH:
+                flow_buffer.pop(0)
+                keyframe_buffer.pop(0)
             
             # Process window every 'STRIDE' frames, once buffer is full
-            if len(frames_buffer) == CLIP_LENGTH and frame_idx % STRIDE == 0:
+            if len(flow_buffer) == CLIP_LENGTH and frame_idx % STRIDE == 0:
                 
-                # --- MOTION ENCODER (Physics Layer) ---
-                motion_score = self._compute_optical_flow_energy(frames_buffer)
+                # MOTION ENCODER (Physics Layer)
+                motion_score = self._compute_optical_flow_energy(flow_buffer)
                 
-                # --- ABSTENTION GATE (The "Control Rule") ---
+                # ABSTENTION GATE (The "Control Rule")
                 # If physics says "nothing happened", we ABSTAIN.
                 # Threshold can be tuned. 0.5 is a robust baseline for dense flow.
                 if motion_score > 0.5:
@@ -93,9 +104,8 @@ class VideoPipeline:
                     # because the Motion Encoder verified it.
                     timestamp = (frame_idx - (CLIP_LENGTH // 2)) / fps
                     
-                    # Save the small frame to save disk space and drastically improve speed
                     key_frame_path = os.path.join(video_output_dir, f"{frame_idx}.jpg")
-                    cv2.imwrite(key_frame_path, frames_buffer[CLIP_LENGTH // 2])
+                    cv2.imwrite(key_frame_path, keyframe_buffer[CLIP_LENGTH // 2])
                     
                     valid_events.append({
                         "video_id": video_id,
@@ -110,10 +120,10 @@ class VideoPipeline:
         if frame_idx == 0:
             raise ValueError(f"Video contains no decodable frames: {video_path}")
         
-        # Subsample to a maximum of 15 frames to avoid UI timeouts during heavy processing
-        if len(valid_events) > 15:
-            step = len(valid_events) / 15.0
-            valid_events = [valid_events[int(i * step)] for i in range(15)]
+        # Subsample evenly to avoid UI timeouts during heavy CPU encoding
+        if len(valid_events) > MAX_INDEXED_EVENTS:
+            step = len(valid_events) / float(MAX_INDEXED_EVENTS)
+            valid_events = [valid_events[int(i * step)] for i in range(MAX_INDEXED_EVENTS)]
             
         return valid_events
 

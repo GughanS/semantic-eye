@@ -1,7 +1,7 @@
 import React, { useState, useRef, forwardRef } from 'react';
 import { Search, Upload, Clock, Play, Loader2, ShieldAlert, Eye, Activity, Database, Server, ChevronRight } from 'lucide-react';
 
-const API_URL = "http://localhost:8005";
+const API_URL = "http://127.0.0.1:8005";
 
 // --- Monolith Dark Theme CSS (Refined) ---
 const styles = `
@@ -503,7 +503,10 @@ export default function App() {
 
     try {
       const response = await fetch(`${API_URL}/upload`, { method: "POST", body: formData });
-      if (!response.ok) throw new Error("Upload failed");
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => null);
+        throw new Error(errBody?.detail || `Server returned ${response.status}`);
+      }
       const data = await response.json();
       setVideoUrl(`${API_URL}${data.video_url}`);
       
@@ -514,7 +517,8 @@ export default function App() {
       }
     } catch (error) {
       console.error(error);
-      alert("Error uploading. Check backend connection.");
+      const isNetworkError = error instanceof TypeError;
+      alert(isNetworkError ? "Error uploading. Check backend connection." : `Upload error: ${error.message}`);
     } finally {
       setUploading(false);
     }
